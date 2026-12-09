@@ -3054,7 +3054,6 @@ async function handleInteraction(interaction) {
     } else if (interaction.isStringSelectMenu()) {
       if (action === 'amount') await onAmountSelect(interaction, arg);
       else if (action === 'howto') await onHowTo(interaction);
-      else if (action === 'plsel') await PL.onNav(interaction, interaction.values?.[0]);
     } else if (interaction.isModalSubmit()) {
       if (action === ET.MODAL_PREFIX) await ET.onModal(interaction, arg, { refresh: refreshLeaderboard });
       else if (action === 'rbxmodal') await onRobloxModal(interaction, arg);
