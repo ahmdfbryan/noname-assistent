@@ -3045,6 +3045,7 @@ async function handleInteraction(interaction) {
       else if (action === 'bsconfirm') await onBoostConfirm(interaction, arg === 'yes');
       else if (action === 'bssent') await onBoostSent(interaction, arg);
       else if (action === 'bsdone') await onBoostReceived(interaction, arg);
+      else if (action === 'plnav') await PL.onNav(interaction, arg);
       else if (action === 'howtobtn') {
         const cfg = loadConfig();
         const guide = H.buildHowToGuide(interaction.guild, cfg, arg);
@@ -3053,6 +3054,7 @@ async function handleInteraction(interaction) {
     } else if (interaction.isStringSelectMenu()) {
       if (action === 'amount') await onAmountSelect(interaction, arg);
       else if (action === 'howto') await onHowTo(interaction);
+      else if (action === 'plsel') await PL.onNav(interaction, interaction.values?.[0]);
     } else if (interaction.isModalSubmit()) {
       if (action === ET.MODAL_PREFIX) await ET.onModal(interaction, arg, { refresh: refreshLeaderboard });
       else if (action === 'rbxmodal') await onRobloxModal(interaction, arg);
