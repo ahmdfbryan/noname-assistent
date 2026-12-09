@@ -9,6 +9,8 @@ const H = require('./howto');
 const C = require('./catalog');
 const I = require('./instant');
 const F = require('./forum');
+const PL = require('./pricelist');
+const ET = require('./external-testimony');
 const { setProductsOpen, closeIfSoldOut, announce, refreshPanel, refreshLeaderboard, onDanaMasukCommand, migrateToV2, postCatalog } = require('./flow');
 
 const TEXT = [ChannelType.GuildText, ChannelType.GuildAnnouncement];
@@ -203,6 +205,19 @@ const storeCommand = {
     .addSubcommand((s) => s.setName('status').setDescription('Lihat ringkasan toko'))
     .addSubcommand((s) => s.setName('premium-forum').setDescription('Buat / sinkronkan katalog Premium App di forum channel (1 post per produk)'))
     .addSubcommand((s) => s.setName('premium-app').setDescription('Status Premium App: koneksi API Waroeng, saldo, pesanan bermasalah'))
+    .addSubcommand((s) =>
+      s
+        .setName('pricelist')
+        .setDescription('Kirim / sinkronkan Price List semua produk (harga otomatis mengikuti rate)')
+        .addChannelOption((o) => o.setName('channel').setDescription('Channel tujuan (default: channel Price List)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('testimoni-luar')
+        .setDescription('Tambah testimoni pembeli dari luar Discord (TikTok, WhatsApp, dll)')
+        .addStringOption((o) => o.setName('platform').setDescription('Asal testimoni').setRequired(true).addChoices(...ET.platformChoices()))
+        .addIntegerOption((o) => o.setName('rating').setDescription('Rating bintang 1-5').setRequired(true).setMinValue(1).setMaxValue(5)),
+    )
     .addSubcommand((s) => s.setName('sinkron-role').setDescription('Pasang ulang role Buyer & tier spender ke semua pembeli'))
     .addSubcommand((s) => s.setName('perbarui-tampilan').setDescription('Ubah history order & testimoni lama ke tampilan baru (Components V2)'))
     .addSubcommand((s) =>
@@ -214,6 +229,7 @@ const storeCommand = {
     ),
 
   async execute(interaction) {
+    if (interaction.options.getSubcommand() === 'testimoni-luar') return ET.showModal(interaction); // modal harus dibuka sebelum deferReply
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const cfg = loadConfig();
     if (!cfg) return interaction.editReply('❌ store.json tidak bisa dibaca (cek format JSON-nya).');
@@ -231,6 +247,13 @@ const storeCommand = {
       const names = { main: '**Store Utama**', digital: '**Produk Digital**', instant: '**👑 Premium App**' };
       return interaction.editReply(`✅ Panel ${names[group]} dikirim ke ${channel} dan akan ter-update otomatis.`);
     }
+    if (sub === 'pricelist') {
+      const channel = await resolveChannel(interaction, 'priceList');
+      if (!channel?.isTextBased()) return interaction.editReply('❌ Channel Price List tidak ditemukan.');
+      const r = await PL.postPriceList(channel, cfg);
+      return interaction.editReply(`✅ Price List (${Object.keys(r || {}).length} produk) dikirim ke ${channel} dan akan ter-update otomatis saat rate / harga berubah.`);
+    }
+
     if (sub === 'leaderboard') {
       const channel = await resolveChannel(interaction, sub);
       if (!channel?.isTextBased()) return interaction.editReply('❌ Channel tidak ditemukan.');
