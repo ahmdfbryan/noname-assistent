@@ -33,6 +33,8 @@ const I = require('./instant');
 const { editPanelMessage } = require('./banner');
 const F = require('./forum');
 const CP = require('./control');
+const PL = require('./pricelist');
+const ET = require('./external-testimony');
 
 const { robuxSentProof } = require('./proof-card');
 const { blurPaymentProof } = require('./pay-blur');
@@ -128,6 +130,7 @@ const refreshPanel = () => {
     if (state[`howto_${p.id}`]) debounce(`howto_${p.id}`, () => editTracked(`howto_${p.id}`, (g, c) => H.buildHowToGuide(g, c, p.id)), 2800);
   }
   debounce('catalog', () => refreshCatalog('main'), 3500);
+  debounce('pricelist', () => PL.refreshPriceList(client), 5000);
   debounce('digitalCatalog', () => refreshCatalog('digital'), 4500);
 };
 
@@ -3051,7 +3054,8 @@ async function handleInteraction(interaction) {
       if (action === 'amount') await onAmountSelect(interaction, arg);
       else if (action === 'howto') await onHowTo(interaction);
     } else if (interaction.isModalSubmit()) {
-      if (action === 'rbxmodal') await onRobloxModal(interaction, arg);
+      if (action === ET.MODAL_PREFIX) await ET.onModal(interaction, arg, { refresh: refreshLeaderboard });
+      else if (action === 'rbxmodal') await onRobloxModal(interaction, arg);
       else if (action === 'amountmodal') await onAmountModal(interaction, arg);
       else if (action === 'closemodal') await onCloseModal(interaction, arg);
       else if (action === 'testimodal') await onTestimonyModal(interaction, arg);
