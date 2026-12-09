@@ -251,7 +251,7 @@ const storeCommand = {
       const channel = await resolveChannel(interaction, 'priceList');
       if (!channel?.isTextBased()) return interaction.editReply('❌ Channel Price List tidak ditemukan.');
       const r = await PL.postPriceList(channel, cfg);
-      return interaction.editReply(`✅ Price List (${Object.keys(r || {}).length} produk) dikirim ke ${channel} dan akan ter-update otomatis saat rate / harga berubah.`);
+      return interaction.editReply(`✅ Price List (${r} produk) dikirim ke ${channel} sebagai 1 pesan dengan tombol ◀ ▶ dan akan ter-update otomatis saat rate / harga berubah.`);
     }
 
     if (sub === 'leaderboard') {
