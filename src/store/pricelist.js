@@ -7,7 +7,6 @@ const {
   MessageFlags,
   RESTJSONErrorCodes,
   SectionBuilder,
-  StringSelectMenuBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   TextDisplayBuilder,
@@ -24,7 +23,7 @@ const W = require('./waroengkuy');
  * 💰 PRICE LIST — daftar harga semua produk di satu channel (Components V2, ter-update otomatis).
  * - Harga TIDAK ditulis manual: semuanya dihitung dari data toko yang sama dengan panel & ticket
  *   (rate Robux dari /store harga atau Control Center, harga paket Canva / Boost, fee Rekber, harga Premium App).
- * - Di channel hanya ada 1 pesan (ringkasan + tombol). Pembeli menjelajah produk lewat tombol ◀ ▶ / dropdown;
+ * - Di channel hanya ada 1 pesan (ringkasan + tombol). Pembeli menjelajah produk lewat tombol ◀ ▶;
  *   setiap klik membuka halaman PRIBADI (ephemeral) yang dihitung ulang saat itu juga → selalu harga terbaru, tidak saling menimpa.
  * - Jumlah Robux yang ditampilkan: store.json → products[].priceList.amounts, kalau kosong → products[].presets,
  *   kalau kosong → daftar standar (100 … 10.000) yang dipotong sesuai batas minimal / maksimal produk.
@@ -188,7 +187,7 @@ const BLOCKS = { robux: robuxBlocks, gamepass: gamepassBlocks, gift: giftBlocks,
 
 // ───────────────────────── Pesan ─────────────────────────
 /** at = waktu "diperbarui" yang ditampilkan di footer (0 = placeholder untuk membandingkan isi). */
-function buildCard(guild, cfg, p, at = Date.now()) {
+function buildCard(guild, cfg, p, at = Date.now(), navRow = null) {
   const box = UI.accent(new ContainerBuilder(), color(cfg, 'brand', 0x3498db));
   const tagline = fill(p.catalog?.tagline || '', { name: storeLabel(cfg, guild) }).split('\n')[0];
   const header = `## ${p.emoji || '🛒'} ${p.label}${tagline ? `\n${tagline}` : ''}`;
@@ -201,13 +200,13 @@ function buildCard(guild, cfg, p, at = Date.now()) {
   }
   box.addSeparatorComponents(line());
   box.addTextDisplayComponents(text(`-# 🔄 Harga ter-update otomatis${at ? ` • diperbarui <t:${Math.floor(at / 1000)}:R>` : ''}`));
+  if (navRow) box.addActionRowComponents(navRow);
   const url = V.panelUrlFor(guild, groupOf(p));
   if (url) box.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(url).setLabel('Order Sekarang').setEmoji('🛒')));
   return { components: [box], flags: V2F, allowedMentions: { parse: [] } };
 }
 
 const NAV = 'store:plnav';
-const SEL = 'store:plsel';
 
 const findProduct = (cfg, id) => listedProducts(cfg).find((p) => p.id === id) || null;
 
@@ -218,18 +217,7 @@ function overviewLine(cfg, p) {
   return `${open} ${p.emoji || '🛒'} **${p.label}**${rate ? ` — \`${rupiah(rate)} / Robux\`` : ''}`;
 }
 
-function productSelect(cfg, currentId) {
-  const options = listedProducts(cfg)
-    .slice(0, 25)
-    .map((p) => {
-      const o = { label: String(p.label).slice(0, 100), value: p.id, default: p.id === currentId };
-      if (p.emoji && !/^<a?:/.test(p.emoji)) o.emoji = p.emoji;
-      return o;
-    });
-  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(SEL).setPlaceholder('Lompat ke produk…').addOptions(options));
-}
-
-/** Pesan di channel: ringkasan semua produk + tombol buka. at = 0 → placeholder untuk membandingkan isi. */
+/** Pesan di channel: ringkasan semua produk + tombol buka (di dalam kartu). at = 0 → placeholder untuk membandingkan isi. */
 function buildMain(guild, cfg, at = Date.now()) {
   const products = listedProducts(cfg);
   const open = products.filter((p) => isProductOpen(p)).length;
@@ -243,7 +231,7 @@ function buildMain(guild, cfg, at = Date.now()) {
   box.addTextDisplayComponents(
     text(
       cfg?.priceList?.description ||
-        `Semua **harga produk ${name}** ada di sini! 💎\nHarga **mengikuti rate & stock terbaru** — sama dengan saat order.\n\nKlik **📖 Lihat Price List** lalu geser dengan **◀ ▶** atau pilih produk lewat dropdown. Tampilannya hanya terlihat olehmu.`,
+        `Semua **harga produk ${name}** ada di sini! 💎\nHarga **mengikuti rate & stock terbaru** — sama dengan saat order.\n\nKlik **📖 Lihat Price List** lalu geser antar produk dengan **◀ ▶**. Tampilannya hanya terlihat olehmu.`,
     ),
   );
   box.addSeparatorComponents(line());
@@ -251,22 +239,15 @@ function buildMain(guild, cfg, at = Date.now()) {
   box.addTextDisplayComponents(text(lines.length ? `### 🛍️ Produk Tersedia\n${lines.join('\n')}` : '📭 Belum ada produk.'));
   box.addSeparatorComponents(line());
   box.addTextDisplayComponents(text(`-# 🏪 Sedang buka ${num(open)}/${num(products.length)} • 🔄 Harga ter-update otomatis${at ? ` • <t:${Math.floor(at / 1000)}:R>` : ''}`));
-  const components = [box];
-  if (products.length) {
-    components.push(
-      new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${NAV}:${products[0].id}~o`).setStyle(ButtonStyle.Primary).setLabel('Lihat Price List').setEmoji('📖')),
-      productSelect(cfg),
-    );
-  }
-  return { components, flags: V2F, allowedMentions: { parse: [] } };
+  if (products.length) box.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${NAV}:${products[0].id}~o`).setStyle(ButtonStyle.Primary).setLabel('Lihat Price List').setEmoji('📖')));
+  return { components: [box], flags: V2F, allowedMentions: { parse: [] } };
 }
 
-/** Halaman pribadi 1 produk + navigasi ◀ 2/5 ▶ + dropdown. */
+/** Halaman pribadi 1 produk + navigasi ◀ 2/5 ▶ (di dalam kartu). */
 function buildPage(guild, cfg, id) {
   const list = listedProducts(cfg);
   const idx = Math.max(0, list.findIndex((p) => p.id === id));
   const p = list[idx];
-  const page = buildCard(guild, cfg, p, Date.now());
   const prev = list[idx - 1];
   const next = list[idx + 1];
   const nav = new ActionRowBuilder().addComponents(
@@ -274,10 +255,10 @@ function buildPage(guild, cfg, id) {
     new ButtonBuilder().setCustomId(`${NAV}:${p.id}~pos`).setStyle(ButtonStyle.Secondary).setLabel(`${idx + 1} / ${list.length}`).setDisabled(true),
     new ButtonBuilder().setCustomId(`${NAV}:${(next || p).id}~n`).setStyle(ButtonStyle.Primary).setLabel('Next').setEmoji('▶️').setDisabled(!next),
   );
-  return { ...page, components: [...page.components, nav, productSelect(cfg, p.id)] };
+  return buildCard(guild, cfg, p, Date.now(), nav);
 }
 
-/** Klik tombol ◀ ▶ / 📖 (arg = "<idProduk>~x") atau pilih dropdown (arg = idProduk). */
+/** Klik tombol ◀ ▶ / 📖 (arg = "<idProduk>~x"). */
 async function onNav(interaction, arg) {
   const cfg = loadConfig();
   if (!cfg || !listedProducts(cfg).length) return interaction.reply({ content: '❌ Price list belum tersedia.', flags: MessageFlags.Ephemeral });
