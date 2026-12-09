@@ -7,6 +7,7 @@ const {
   MessageFlags,
   RESTJSONErrorCodes,
   SectionBuilder,
+  StringSelectMenuBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   TextDisplayBuilder,
@@ -23,7 +24,8 @@ const W = require('./waroengkuy');
  * 💰 PRICE LIST — daftar harga semua produk di satu channel (Components V2, ter-update otomatis).
  * - Harga TIDAK ditulis manual: semuanya dihitung dari data toko yang sama dengan panel & ticket
  *   (rate Robux dari /store harga atau Control Center, harga paket Canva / Boost, fee Rekber, harga Premium App).
- * - 1 pesan header + 1 pesan per produk (batas teks Components V2 aman, edit cepat).
+ * - Di channel hanya ada 1 pesan (ringkasan + tombol). Pembeli menjelajah produk lewat tombol ◀ ▶ / dropdown;
+ *   setiap klik membuka halaman PRIBADI (ephemeral) yang dihitung ulang saat itu juga → selalu harga terbaru, tidak saling menimpa.
  * - Jumlah Robux yang ditampilkan: store.json → products[].priceList.amounts, kalau kosong → products[].presets,
  *   kalau kosong → daftar standar (100 … 10.000) yang dipotong sesuai batas minimal / maksimal produk.
  */
@@ -204,7 +206,31 @@ function buildCard(guild, cfg, p, at = Date.now()) {
   return { components: [box], flags: V2F, allowedMentions: { parse: [] } };
 }
 
-function buildHeader(guild, cfg, at = Date.now()) {
+const NAV = 'store:plnav';
+const SEL = 'store:plsel';
+
+const findProduct = (cfg, id) => listedProducts(cfg).find((p) => p.id === id) || null;
+
+/** Ringkasan satu baris per produk untuk pesan di channel. */
+function overviewLine(cfg, p) {
+  const open = isProductOpen(p) ? '🟢' : '🔴';
+  const rate = ['robux', 'gamepass', 'gift'].includes(p.type) ? V.rateOf(cfg, p) : 0;
+  return `${open} ${p.emoji || '🛒'} **${p.label}**${rate ? ` — \`${rupiah(rate)} / Robux\`` : ''}`;
+}
+
+function productSelect(cfg, currentId) {
+  const options = listedProducts(cfg)
+    .slice(0, 25)
+    .map((p) => {
+      const o = { label: String(p.label).slice(0, 100), value: p.id, default: p.id === currentId };
+      if (p.emoji && !/^<a?:/.test(p.emoji)) o.emoji = p.emoji;
+      return o;
+    });
+  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(SEL).setPlaceholder('Lompat ke produk…').addOptions(options));
+}
+
+/** Pesan di channel: ringkasan semua produk + tombol buka. at = 0 → placeholder untuk membandingkan isi. */
+function buildMain(guild, cfg, at = Date.now()) {
   const products = listedProducts(cfg);
   const open = products.filter((p) => isProductOpen(p)).length;
   const name = storeLabel(cfg, guild);
@@ -217,79 +243,104 @@ function buildHeader(guild, cfg, at = Date.now()) {
   box.addTextDisplayComponents(
     text(
       cfg?.priceList?.description ||
-        `Semua **harga produk ${name}** ada di sini! 💎\nHarga **mengikuti rate & stock terbaru** — kamu selalu melihat harga yang sama dengan saat order.\n\nSiap order? Klik **🛒 Order Sekarang** di bawah produk yang kamu mau.`,
+        `Semua **harga produk ${name}** ada di sini! 💎\nHarga **mengikuti rate & stock terbaru** — sama dengan saat order.\n\nKlik **📖 Lihat Price List** lalu geser dengan **◀ ▶** atau pilih produk lewat dropdown. Tampilannya hanya terlihat olehmu.`,
     ),
   );
   box.addSeparatorComponents(line());
-  box.addTextDisplayComponents(text(infoLines([`🛍️ **Produk:** \`${num(products.length)} produk\``, `🏪 **Sedang Buka:** \`${num(open)} / ${num(products.length)}\``, at ? `🔄 **Diperbarui:** <t:${Math.floor(at / 1000)}:R>` : null])));
-  return { components: [box], flags: V2F, allowedMentions: { parse: [] } };
+  const lines = products.slice(0, 25).map((p) => overviewLine(cfg, p));
+  box.addTextDisplayComponents(text(lines.length ? `### 🛍️ Produk Tersedia\n${lines.join('\n')}` : '📭 Belum ada produk.'));
+  box.addSeparatorComponents(line());
+  box.addTextDisplayComponents(text(`-# 🏪 Sedang buka ${num(open)}/${num(products.length)} • 🔄 Harga ter-update otomatis${at ? ` • <t:${Math.floor(at / 1000)}:R>` : ''}`));
+  const components = [box];
+  if (products.length) {
+    components.push(
+      new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${NAV}:${products[0].id}~o`).setStyle(ButtonStyle.Primary).setLabel('Lihat Price List').setEmoji('📖')),
+      productSelect(cfg),
+    );
+  }
+  return { components, flags: V2F, allowedMentions: { parse: [] } };
+}
+
+/** Halaman pribadi 1 produk + navigasi ◀ 2/5 ▶ + dropdown. */
+function buildPage(guild, cfg, id) {
+  const list = listedProducts(cfg);
+  const idx = Math.max(0, list.findIndex((p) => p.id === id));
+  const p = list[idx];
+  const page = buildCard(guild, cfg, p, Date.now());
+  const prev = list[idx - 1];
+  const next = list[idx + 1];
+  const nav = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`${NAV}:${(prev || p).id}~p`).setStyle(ButtonStyle.Secondary).setLabel('Prev').setEmoji('◀️').setDisabled(!prev),
+    new ButtonBuilder().setCustomId(`${NAV}:${p.id}~pos`).setStyle(ButtonStyle.Secondary).setLabel(`${idx + 1} / ${list.length}`).setDisabled(true),
+    new ButtonBuilder().setCustomId(`${NAV}:${(next || p).id}~n`).setStyle(ButtonStyle.Primary).setLabel('Next').setEmoji('▶️').setDisabled(!next),
+  );
+  return { ...page, components: [...page.components, nav, productSelect(cfg, p.id)] };
+}
+
+/** Klik tombol ◀ ▶ / 📖 (arg = "<idProduk>~x") atau pilih dropdown (arg = idProduk). */
+async function onNav(interaction, arg) {
+  const cfg = loadConfig();
+  if (!cfg || !listedProducts(cfg).length) return interaction.reply({ content: '❌ Price list belum tersedia.', flags: MessageFlags.Ephemeral });
+  const id = String(arg || '').split('~')[0];
+  const first = listedProducts(cfg)[0].id;
+  const payload = buildPage(interaction.guild, cfg, findProduct(cfg, id) ? id : first);
+  // Dari pesan publik di channel → balasan pribadi baru; dari halaman pribadi → ganti isinya.
+  if (interaction.message?.flags?.has(MessageFlags.Ephemeral)) return interaction.update(payload);
+  return interaction.reply({ ...payload, flags: V2F | MessageFlags.Ephemeral });
 }
 
 const hashOf = (payload) => crypto.createHash('sha1').update(JSON.stringify(payload.components.map((c) => c.toJSON()))).digest('hex');
 
 // ───────────────────────── Kirim & ter-update otomatis ─────────────────────────
-/** Kirim price list baru (header + 1 pesan per produk) lalu hapus yang lama. */
+/** Hapus pesan price list lama (format lama: header + 1 pesan/produk; format baru: 1 pesan). */
+async function deleteOld(guild, old) {
+  if (!old) return;
+  const ch = await guild.channels.fetch(old.channelId).catch(() => null);
+  for (const id of [old.messageId, old.headerId, ...Object.values(old.cards || {})]) if (id) await ch?.messages.delete(id).catch(() => {});
+}
+
+/** Kirim price list baru (1 pesan) lalu hapus yang lama. Return: jumlah produk. */
 async function postPriceList(channel, cfg = loadConfig()) {
   const guild = channel.guild;
   const old = state[KEY];
   const now = Date.now();
-  const items = {};
-  const hp = buildHeader(guild, cfg, 0);
-  const header = await channel.send(buildHeader(guild, cfg, now));
-  items.header = { hash: hashOf(hp), at: now };
-  const cards = {};
-  for (const p of listedProducts(cfg)) {
-    const sent = await channel.send(buildCard(guild, cfg, p, now));
-    cards[p.id] = sent.id;
-    items[p.id] = { hash: hashOf(buildCard(guild, cfg, p, 0)), at: now };
-  }
-  state[KEY] = { channelId: channel.id, headerId: header.id, cards, items };
+  const msg = await channel.send(buildMain(guild, cfg, now));
+  state[KEY] = { channelId: channel.id, messageId: msg.id, hash: hashOf(buildMain(guild, cfg, 0)), at: now };
   save();
-  if (old) {
-    const oldCh = await guild.channels.fetch(old.channelId).catch(() => null);
-    for (const id of [old.headerId, ...Object.values(old.cards || {})]) if (id) await oldCh?.messages.delete(id).catch(() => {});
-  }
-  return cards;
+  await deleteOld(guild, old);
+  return listedProducts(cfg).length;
 }
 
-/** Perbarui pesan yang isinya berubah saja. Daftar produk berubah / pesan terhapus → kirim ulang semuanya. */
+/** Perbarui pesan hanya kalau isinya berubah. Pesan terhapus / format lama → kirim ulang. */
 async function refreshPriceList(client) {
   const loc = state[KEY];
   if (!client || !loc) return;
   const channel = await client.channels.fetch(loc.channelId).catch(() => null);
   const cfg = loadConfig();
   if (!channel || !cfg) return;
-  const guild = channel.guild;
-  const products = listedProducts(cfg);
-  if (products.map((p) => p.id).join(',') !== Object.keys(loc.cards || {}).join(',')) {
-    console.log('[pricelist] daftar produk berubah → price list dikirim ulang.');
+  if (!loc.messageId) {
+    console.log('[pricelist] format lama terdeteksi → price list dikirim ulang (1 pesan).');
     await postPriceList(channel, cfg);
     return;
   }
-  const items = loc.items || (loc.items = {});
-  const jobs = [['header', loc.headerId, (at) => buildHeader(guild, cfg, at)], ...products.map((p) => [p.id, loc.cards[p.id], (at) => buildCard(guild, cfg, p, at)])];
-  let changed = false;
-  for (const [key, messageId, build] of jobs) {
-    if (!messageId) continue;
-    const hash = hashOf(build(0));
-    if (items[key]?.hash === hash) continue; // isi sama → tidak perlu edit
+  const hash = hashOf(buildMain(channel.guild, cfg, 0));
+  if (loc.hash === hash) return; // isi sama → tidak perlu edit
+  try {
     const at = Date.now();
-    try {
-      await channel.messages.edit(messageId, build(at));
-      items[key] = { hash, at };
-      changed = true;
-    } catch (err) {
-      if (err.code === RESTJSONErrorCodes.UnknownMessage) {
-        console.log('[pricelist] pesan price list terhapus manual → dikirim ulang.');
-        await postPriceList(channel, cfg);
-        return;
-      }
-      console.warn(`[pricelist] gagal memperbarui ${key}:`, err.message);
+    await channel.messages.edit(loc.messageId, buildMain(channel.guild, cfg, at));
+    loc.hash = hash;
+    loc.at = at;
+    save();
+  } catch (err) {
+    if (err.code === RESTJSONErrorCodes.UnknownMessage) {
+      console.log('[pricelist] pesan price list terhapus manual → dikirim ulang.');
+      await postPriceList(channel, cfg);
+      return;
     }
+    console.warn('[pricelist] gagal memperbarui:', err.message);
   }
-  if (changed) save();
 }
 
 const defaultChannelId = (cfg) => (isId(channelOf(cfg, KEY)) ? channelOf(cfg, KEY) : null);
 
-module.exports = { postPriceList, refreshPriceList, buildHeader, buildCard, listedProducts, amountsFor, defaultChannelId, KEY };
+module.exports = { postPriceList, refreshPriceList, onNav, buildMain, buildPage, buildCard, listedProducts, amountsFor, defaultChannelId, KEY };
