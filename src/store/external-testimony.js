@@ -21,6 +21,14 @@ const { loadConfig, isId, rupiah, color } = require('./config');
 const { state, save } = require('./state');
 const UI = require('../ui');
 
+let Canvas = null;
+try {
+  Canvas = require('@napi-rs/canvas');
+  Canvas.GlobalFonts.registerFromPath(path.join(__dirname, '..', '..', 'assets', 'fonts', 'Inter_700Bold.ttf'), 'NInter700');
+} catch {
+  Canvas = null;
+}
+
 /**
  * 🌐 TESTIMONI DARI LUAR DISCORD (TikTok, WhatsApp, Instagram, Shopee, ...).
  * Admin menjalankan `/store testimoni-luar platform:<...> rating:<1-5>` → isi form (nama pembeli, produk, komentar, screenshot)
@@ -79,26 +87,70 @@ function showModal(interaction) {
   return interaction.showModal(modal);
 }
 
+const WATERMARK_TEXT = 'Noname Store';
+const MAX_WIDTH = 1600; // screenshot lebih lebar dari ini diperkecil (hemat ukuran file)
+
+/**
+ * Pasang watermark teks diagonal berulang (putih + garis tepi gelap, transparan) di seluruh gambar.
+ * Return { buffer, ext } — PNG kalau sumbernya PNG, selain itu JPEG. Throw kalau gambar tidak bisa diproses.
+ */
+async function applyWatermark(input, text, isPng) {
+  if (!Canvas) throw new Error('@napi-rs/canvas tidak tersedia');
+  const img = await Canvas.loadImage(input);
+  const scale = img.width > MAX_WIDTH ? MAX_WIDTH / img.width : 1;
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const c = Canvas.createCanvas(w, h);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const size = Math.max(18, Math.round(Math.min(w, h * 1.4) / 14));
+  ctx.font = `${size}px NInter700, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(2, size / 9);
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.fillStyle = 'rgba(255,255,255,0.34)';
+  const stepX = ctx.measureText(text).width + size * 2.2;
+  const stepY = size * 3.4;
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-Math.PI / 7);
+  const reach = Math.hypot(w, h) / 2 + stepX;
+  let rowN = 0;
+  for (let y = -reach; y <= reach; y += stepY, rowN += 1) {
+    const shift = rowN % 2 ? stepX / 2 : 0;
+    for (let x = -reach + shift; x <= reach; x += stepX) {
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+    }
+  }
+  ctx.restore();
+  return isPng ? { buffer: c.toBuffer('image/png'), ext: '.png' } : { buffer: c.toBuffer('image/jpeg', 90), ext: '.jpg' };
+}
+
 /** Unduh screenshot & simpan lokal (link Discord bisa kedaluwarsa). null kalau bukan gambar / gagal. */
 async function saveImage(attachment, id) {
   if (!attachment) return null;
   if (attachment.contentType && !attachment.contentType.startsWith('image/')) return null;
-  const ext = (path.extname(String(attachment.name || '').split('?')[0]) || '.png').toLowerCase();
+  const isPng = /png/i.test(attachment.contentType || '') || /\.png$/i.test(String(attachment.name || '').split('?')[0]);
   let lastErr;
   for (let i = 0; i < 3; i += 1) {
     try {
       const res = await fetch(attachment.url, { signal: AbortSignal.timeout(20000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const marked = await applyWatermark(Buffer.from(await res.arrayBuffer()), WATERMARK_TEXT, isPng);
       fs.mkdirSync(PROOF_DIR, { recursive: true });
-      const file = path.join(PROOF_DIR, `ext-${id}${ext}`);
-      fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+      const file = path.join(PROOF_DIR, `ext-${id}${marked.ext}`);
+      fs.writeFileSync(file, marked.buffer);
       return file;
     } catch (err) {
       lastErr = err;
       await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
     }
   }
-  throw new Error(`download screenshot gagal: ${lastErr?.cause?.code || lastErr?.message}`);
+  throw new Error(`proses screenshot gagal: ${lastErr?.cause?.code || lastErr?.message}`);
 }
 
 /** Kartu testimoni luar (Components V2) — tampilannya sejajar dengan testimoni ticket. */
@@ -116,8 +168,11 @@ function buildCard(guild, cfg, r, number, imageUrl) {
   const icon = guild.iconURL({ extension: 'png', size: 256 });
   if (icon) box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(v2Text(body)).setThumbnailAccessory(new ThumbnailBuilder().setURL(icon)));
   else box.addTextDisplayComponents(v2Text(body));
-  box.addSeparatorComponents(v2Line());
-  box.addTextDisplayComponents(v2Text([row('Rating', `${stars(r.rating)}  **${r.rating}/5**`), `**💬 Comment**\n${boxed(r.comment)}`].join('\n')));
+  // Sama seperti testimoni ticket: Rating & Comment masing-masing satu blok, dipisah garis.
+  for (const block of [row('Rating', `${stars(r.rating)}  **${r.rating}/5**`), `**💬 Comment**\n${boxed(r.comment)}`]) {
+    box.addSeparatorComponents(v2Line());
+    box.addTextDisplayComponents(v2Text(block));
+  }
   if (imageUrl) box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(imageUrl)));
   box.addSeparatorComponents(v2Line());
   box.addTextDisplayComponents(v2Text(`-# 🛒 ${cfg?.storeName || guild.name} • Verified via ${p.label} • <t:${Math.floor((r.at || Date.now()) / 1000)}:f>`));
@@ -156,7 +211,7 @@ async function onModal(interaction, arg, ctx = {}) {
   } catch (err) {
     console.warn(`[ext-testimoni] ${err.message} → pakai link gambar asli.`);
     rec.remoteUrl = upload?.url || null;
-    note = '\n⚠️ Screenshot tidak bisa diunduh — memakai link aslinya (bisa kedaluwarsa).';
+    note = '\n⚠️ Screenshot gagal diproses — memakai link aslinya TANPA watermark (bisa kedaluwarsa).';
   }
 
   let imageUrl = rec.remoteUrl;
@@ -184,4 +239,4 @@ async function onModal(interaction, arg, ctx = {}) {
   return interaction.editReply(`✅ Testimoni **#${String(number).padStart(4, '0')}** (${PLATFORMS[platform].label} • ${rating}/5) dikirim ke ${channel}.${note}\n-# ID: \`${id}\` • Rating Toko & jumlah testimoni ikut diperbarui.`);
 }
 
-module.exports = { showModal, onModal, buildCard, platformChoices, PLATFORMS, MODAL_PREFIX };
+module.exports = { applyWatermark, showModal, onModal, buildCard, platformChoices, PLATFORMS, MODAL_PREFIX };
