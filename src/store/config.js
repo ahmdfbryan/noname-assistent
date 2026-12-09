@@ -101,6 +101,7 @@ const DEFAULT_CHANNELS = { instantPanel: '1565040089573101588', digitalPanel: '1
   testiReview: '1565037054339850260', // cek cepat testimoni (blur bukti bayar) sebelum terkirim
   storeStatus: '1569527406803427431', // pengumuman BUKA / TUTUP toko (stock, harga, dll tetap di channels.stock)
   instantCatalog: '1565222699830218863', // katalog Premium App (tombol Catalog di Cara Order)
+  priceList: '1580156371960336445', // Price List semua produk (harga mengikuti rate)
 };
 /** Grup produk: store.json → products[].group, atau otomatis (Canva = digital). */
 const groupOf = (p) => (p?.type === 'instant' ? 'instant' : p?.group || (['canva', 'boost'].includes(p?.type) ? 'digital' : 'main'));
