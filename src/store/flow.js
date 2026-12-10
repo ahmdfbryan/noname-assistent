@@ -40,7 +40,9 @@ const { robuxSentProof } = require('./proof-card');
 const { blurPaymentProof } = require('./pay-blur');
 const PROOF_DIR = path.join(__dirname, '..', '..', 'data', 'proofs');
 const SESSION_MS = 10 * 60 * 1000;
-const sessions = new Map(); // userId → { productId, roblox, expires }
+const sessions = new Map(); // userId → { productId, roblox, expires, reqConfirmedAt }
+const reqConfirmed = new Map(); // userId → waktu klik "Ya, sudah terpenuhi" (syarat Robux Visend: akun 18+ & 2-Step aktif)
+const REQ_CONFIRM_MS = 30 * 60 * 1000;
 let client = null;
 
 const EPH = MessageFlags.Ephemeral;
@@ -486,6 +488,62 @@ async function onBuy(interaction, productId) {
     });
   }
 
+  // Syarat dulu (akun 18+ & 2-Step Verification aktif) → baru form username.
+  const req = new EmbedBuilder()
+    .setTitle('📋 Syarat Sebelum Order Robux')
+    .setDescription(
+      [
+        'Pastikan akun Roblox penerima sudah memenuhi **kedua syarat** ini:',
+        '',
+        '🔞 **Akun sudah 18+** (verifikasi umur di Roblox)',
+        '🔐 **2-Step Verification sudah aktif**',
+        '',
+        'Tanpa itu, proses pengiriman Robux tidak bisa dilakukan.',
+        '-# Kami tidak bisa mengecek ini otomatis — dengan menekan **Ya** kamu mengonfirmasi akunmu sudah memenuhi syarat.',
+      ].join('\n'),
+    )
+    .setColor(0x3498db);
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`store:rbxreq:${product.id}`).setStyle(ButtonStyle.Success).setLabel('Ya, sudah terpenuhi').setEmoji('✅'),
+    new ButtonBuilder().setCustomId(`store:rbxreqno:${product.id}`).setStyle(ButtonStyle.Secondary).setLabel('Belum').setEmoji('❌'),
+  );
+  return interaction.reply({ embeds: [req], components: [row], flags: EPH });
+}
+
+/** Tombol "Ya, sudah terpenuhi" / "Belum" pada syarat Robux Visend. */
+async function onRobuxRequirement(interaction, productId, yes) {
+  const cfg = loadConfig();
+  if (!yes) {
+    const guide = new EmbedBuilder()
+      .setTitle('🔧 Cara Memenuhi Syarat')
+      .setDescription(
+        [
+          '**🔐 Aktifkan 2-Step Verification**',
+          'Roblox → **Settings → Security → 2-Step Verification**, lalu aktifkan (email / aplikasi autentikator).',
+          '',
+          '**🔞 Verifikasi umur 18+**',
+          'Roblox → **Settings → Account Info → Verify My Age** (ikuti proses verifikasinya).',
+          '',
+          'Kalau sudah, klik **Beli Sekarang** lagi. Ada kendala? Tanyakan ke admin.',
+        ].join('\n'),
+      )
+      .setColor(0x3498db);
+    return interaction.update({ embeds: [guide], components: [] });
+  }
+  const product = getProduct(cfg, productId);
+  if (!product || product.type !== 'robux') return interaction.update({ content: '🔒 Produk ini tidak tersedia.', embeds: [], components: [] });
+  if (!isProductOpen(product)) {
+    return interaction.update({ content: `🔴 **${product.label}** sedang **TUTUP**.`, embeds: [], components: [] });
+  }
+  const active = activeTicketOf({ userId: interaction.user.id });
+  if (active) {
+    return interaction.update({ content: `⚠️ Kamu masih punya ticket yang sedang berjalan: <#${active.channelId}> (\`${active.id}\`).`, embeds: [], components: [] });
+  }
+  reqConfirmed.set(interaction.user.id, Date.now());
+  return interaction.showModal(buildRobloxModal(product));
+}
+
+function buildRobloxModal(product) {
   const modal = new ModalBuilder()
     .setCustomId(`store:rbxmodal:${product.id}`)
     .setTitle(`${product.label} — Akun Roblox`)
@@ -503,7 +561,7 @@ async function onBuy(interaction, productId) {
             .setRequired(true),
         ),
     );
-  return interaction.showModal(modal);
+  return modal;
 }
 
 // ══════════════════════ Langkah 2: cek username Roblox ══════════════════════
@@ -511,6 +569,10 @@ async function onRobloxModal(interaction, productId) {
   await interaction.deferReply({ flags: EPH });
   const cfg = loadConfig();
   const username = interaction.fields.getTextInputValue('username');
+  const reqAt = reqConfirmed.get(interaction.user.id);
+  if (!reqAt || Date.now() - reqAt > REQ_CONFIRM_MS) {
+    return interaction.editReply('⚠️ Konfirmasi syarat (akun **18+** & **2-Step Verification aktif**) belum ada / sudah kedaluwarsa. Klik **Beli Sekarang** lagi.');
+  }
 
   let roblox;
   try {
@@ -530,7 +592,7 @@ async function onRobloxModal(interaction, productId) {
     );
   }
 
-  sessions.set(interaction.user.id, { productId, roblox, expires: Date.now() + SESSION_MS });
+  sessions.set(interaction.user.id, { productId, roblox, expires: Date.now() + SESSION_MS, reqConfirmedAt: reqAt });
   return interaction.editReply(V.buildConfirmAccount(cfg, roblox));
 }
 
@@ -636,6 +698,7 @@ async function createOrder(interaction, productId, amount) {
     price: amount * rate,
     status: 'open',
     createdAt: Date.now(),
+    reqConfirmedAt: session.reqConfirmedAt || null, // pembeli mengonfirmasi akun 18+ & 2-Step aktif
   };
   state.tickets[id] = ticket;
   save();
@@ -694,6 +757,11 @@ async function createOrder(interaction, productId, amount) {
     ticket.messageId = msg.id;
     save();
     logOrder(guild, ticket, '🆕 Order received — awaiting payment');
+    if (ticket.reqConfirmedAt) {
+      await channel
+        .send({ content: `🔞🔐 Pembeli mengonfirmasi akun Roblox **sudah 18+** & **2-Step Verification aktif** — <t:${Math.floor(ticket.reqConfirmedAt / 1000)}:f>`, allowedMentions: { parse: [] } })
+        .catch(() => {});
+    }
 
     const url = channelUrl(guild.id, channel.id);
     const dmOk = await interaction.user
@@ -3019,6 +3087,8 @@ async function handleInteraction(interaction) {
     if (interaction.isButton()) {
       if (action === 'buy') await onProductInfo(interaction, arg);
       else if (action === 'order') await onBuy(interaction, arg);
+      else if (action === 'rbxreq') await onRobuxRequirement(interaction, arg, true);
+      else if (action === 'rbxreqno') await onRobuxRequirement(interaction, arg, false);
       else if (action === 'terms') await onTerms(interaction, arg);
       else if (action === 'confirm') await onConfirm(interaction, arg === 'yes');
       else if (action === 'close') await onCloseButton(interaction, arg);
