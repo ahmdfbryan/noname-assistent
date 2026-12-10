@@ -82,7 +82,9 @@ function productStatus() {
 
 async function values(guild, cfg) {
   const tickets = activeTickets();
-  const orders = (storeState.stats?.transactions || 0) + (storeState.stats?.rekber || 0);
+  // Order lewat bot (store + rekber) + penjualan di luar Discord (testimoni luar dari /store testimoni-luar, dihitung otomatis dari data yang tersimpan).
+  const external = Object.keys(storeState.externalTestimonies || {}).length;
+  const orders = (storeState.stats?.transactions || 0) + (storeState.stats?.rekber || 0) + external;
   return { tickets, orders, ...productStatus() };
 }
 function nameFor(key, value, cfg) {
